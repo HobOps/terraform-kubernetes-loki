@@ -20,7 +20,7 @@ jobs:
   # Shared pipeline: preflight (PR gates), terraform-lint, security, release.
   # See https://github.com/HobOps/github-actions
   ci:
-    uses: HobOps/github-actions/.github/workflows/terraform-module-ci.yml@v1
+    uses: HobOps/github-actions/.github/workflows/terraform-module-ci.yml@d76a9279bb7565cc317ca5066f7603419e5a0eb6 # v1
     permissions:
       contents: write # release job pushes tags / creates releases
       pull-requests: read # commitlint lists the PR commits
