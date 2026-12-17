@@ -1,7 +1,11 @@
 locals {
   gateway_service = "${var.release_name}-gateway"
   internal_url    = "http://${local.gateway_service}.${var.namespace}.svc.cluster.local"
-  external_url    = var.httproute != null ? "https://${var.httproute.hostname}" : null
+  public_hostname = var.httproute != null ? var.httproute.hostname : try(var.ingress.hostname, null)
+  external_url    = local.public_hostname != null ? "https://${local.public_hostname}" : null
+
+  object_store = var.gcs != null ? "gcs" : "s3"
+  bucket       = var.gcs != null ? var.gcs.bucket : try(var.s3.bucket, null)
 
   # Per-tenant public hostnames: <prefix>-<tenant>-<random suffix>.<domain>.
   # "_" is valid in a tenant ID but not in a hostname.
@@ -97,6 +101,31 @@ locals {
 
   nginx_location_snippet = "proxy_set_header X-Scope-OrgID $remote_user;"
 
+  storage_values = var.gcs != null ? yamlencode({
+    loki = {
+      storage = {
+        gcs = {
+          chunkBufferSize = var.gcs.chunk_buffer_size
+          requestTimeout  = var.gcs.request_timeout
+          enableHttp2     = true
+        }
+      }
+    }
+    }) : yamlencode({
+    loki = {
+      storage = {
+        s3 = {
+          endpoint         = var.s3.endpoint
+          region           = var.s3.region
+          accessKeyId      = var.s3.access_key_id
+          secretAccessKey  = var.s3.secret_access_key
+          s3ForcePathStyle = var.s3.force_path_style
+          insecure         = var.s3.insecure
+        }
+      }
+    }
+  })
+
   module_values = {
     # Simple scalable deployment: write (distributor + ingester), read
     # (query-frontend + querier) and backend (compactor, index-gateway, ruler,
@@ -112,20 +141,15 @@ locals {
         replication_factor = var.replication_factor
       }
 
+      # Backend-specific settings (gcs or s3 block) come from
+      # local.storage_values, a separate values document, so each keeps its
+      # own types.
       storage = {
-        type = "s3"
+        type = local.object_store
         bucketNames = {
-          chunks = var.s3.bucket
-          ruler  = var.s3.bucket
-          admin  = var.s3.bucket
-        }
-        s3 = {
-          endpoint         = var.s3.endpoint
-          region           = var.s3.region
-          accessKeyId      = var.s3.access_key_id
-          secretAccessKey  = var.s3.secret_access_key
-          s3ForcePathStyle = var.s3.force_path_style
-          insecure         = var.s3.insecure
+          chunks = local.bucket
+          ruler  = local.bucket
+          admin  = local.bucket
         }
       }
 
@@ -133,7 +157,7 @@ locals {
         configs = [{
           from         = "2024-04-01"
           store        = "tsdb"
-          object_store = "s3"
+          object_store = local.object_store
           schema       = "v13"
           index = {
             prefix = "index_"
@@ -155,12 +179,20 @@ locals {
       # Retention is enforced by the compactor (runs in the backend pods).
       compactor = {
         retention_enabled    = true
-        delete_request_store = "s3"
+        delete_request_store = local.object_store
       }
 
       runtimeConfig = {
         overrides = local.tenant_overrides
       }
+    }
+
+    # A fixed name, so callers can grant it the bucket (Workload Identity)
+    # before the first apply: see the service_account_name output.
+    serviceAccount = {
+      create      = true
+      name        = var.release_name
+      annotations = var.service_account_annotations
     }
 
     write = {
@@ -251,8 +283,20 @@ resource "helm_release" "loki" {
 
   values = [
     yamlencode(local.module_values),
+    local.storage_values,
     yamlencode(var.values),
   ]
+
+  lifecycle {
+    precondition {
+      condition     = (var.s3 == null) != (var.gcs == null)
+      error_message = "Set exactly one of s3 and gcs."
+    }
+    precondition {
+      condition     = var.httproute == null || var.ingress == null
+      error_message = "Set httproute or ingress, not both."
+    }
+  }
 }
 
 resource "kubectl_manifest" "httproute" {
@@ -278,6 +322,53 @@ resource "kubectl_manifest" "httproute" {
       }]
     }
   })
+
+  depends_on = [helm_release.loki]
+}
+
+resource "kubernetes_ingress_v1" "this" {
+  count = var.ingress != null ? 1 : 0
+
+  metadata {
+    name      = local.gateway_service
+    namespace = kubernetes_namespace.this.metadata[0].name
+    annotations = merge(
+      var.ingress.cluster_issuer != null ? { "cert-manager.io/cluster-issuer" = var.ingress.cluster_issuer } : {},
+      length(var.ingress.source_ranges) > 0 ? { "nginx.ingress.kubernetes.io/whitelist-source-range" = join(",", var.ingress.source_ranges) } : {},
+      { "nginx.ingress.kubernetes.io/proxy-body-size" = var.ingress.max_body_size },
+      var.ingress.annotations,
+    )
+  }
+
+  spec {
+    ingress_class_name = var.ingress.class_name
+
+    dynamic "tls" {
+      for_each = var.ingress.tls_secret_name != null || var.ingress.cluster_issuer != null ? [1] : []
+      content {
+        hosts       = [var.ingress.hostname]
+        secret_name = coalesce(var.ingress.tls_secret_name, "${local.gateway_service}-tls")
+      }
+    }
+
+    rule {
+      host = var.ingress.hostname
+      http {
+        path {
+          path      = "/"
+          path_type = "Prefix"
+          backend {
+            service {
+              name = local.gateway_service
+              port {
+                number = 80
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 
   depends_on = [helm_release.loki]
 }
