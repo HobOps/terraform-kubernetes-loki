@@ -64,9 +64,19 @@ variable "tenants" {
     customer: hosts go in labels, not in tenants. Every field is optional and
     falls back to `default_limits`; values use Loki's limit names and units
     (retention like "30d", a multiple of 24h; rates in MB/s).
+
+    `retention_streams` keeps some streams of the tenant for a different time
+    than `retention` (Loki's retention_stream): each entry has a LogQL stream
+    `selector` such as `{namespace="prod", app=~"api|cron"}`, a `period` and a
+    `priority` (the highest matching priority wins).
   EOT
   type = map(object({
-    retention                   = optional(string)
+    retention = optional(string)
+    retention_streams = optional(list(object({
+      selector = string
+      period   = string
+      priority = optional(number, 1)
+    })), [])
     ingestion_rate_mb           = optional(number)
     ingestion_burst_size_mb     = optional(number)
     max_global_streams_per_user = optional(number)

@@ -139,7 +139,7 @@ account (`iam.gke.io/gcp-service-account`).
 
 | Name | Description | Default |
 |---|---|---|
-| `tenants` | Map of tenant ID → optional `retention`, `ingestion_rate_mb`, `ingestion_burst_size_mb`, `max_global_streams_per_user` | `{}` |
+| `tenants` | Map of tenant ID → optional `retention`, `retention_streams` (`selector`, `period`, `priority`), `ingestion_rate_mb`, `ingestion_burst_size_mb`, `max_global_streams_per_user` | `{}` |
 | `default_limits` | Limits for every tenant unless overridden | 30d, 10 MB/s, burst 20 MB, 10000 streams |
 | `s3` | `endpoint`, `bucket`, `region`, `access_key_id`, `secret_access_key`, `insecure`, `force_path_style` (set `s3` or `gcs`) | `null` |
 | `gcs` | `bucket`, `chunk_buffer_size` (0), `request_timeout` (`0s`); credentials from Application Default Credentials (Workload Identity on GKE) | `null` |
@@ -169,6 +169,9 @@ account (`iam.gke.io/gcp-service-account`).
 
 - Tenant IDs: lowercase letters, digits, `-` and `_`.
 - `retention` values must be multiples of the index period (24h): "7d", "30d", "90d".
+  The same holds for `retention_streams[*].period`, e.g. a tenant on "30d" that
+  keeps a payments service for "180d":
+  `retention_streams = [{ selector = "{namespace=\"prod\", app=\"payments\"}", period = "180d" }]`.
 - Removing a tenant removes its password (it can no longer push or query); its
   chunks stay in the bucket until the compactor's retention deletes them.
 - Rotating a tenant's password:
