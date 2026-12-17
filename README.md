@@ -22,8 +22,8 @@ datasource) is also the caller's choice: the module only outputs them.
 | Deployment mode | **SimpleScalable**: write (distributor + ingester), read (query-frontend + querier), backend (compactor, index-gateway, ruler, scheduler) |
 | Replicas | write `write_replicas` (default 3, replication factor 3), read `read_replicas` (2), backend `backend_replicas` (2) |
 | Caches | memcached chunks/results caches off; no canary, no self-test, no bundled MinIO |
-| Storage | One S3 bucket for chunks, TSDB index (schema v13) and ruler; volumes on `storage_class` for write (WAL) and backend |
-| Config | Rendered into a Secret (it holds the S3 credentials) |
+| Storage | One S3 or GCS bucket for chunks, TSDB index (schema v13) and ruler; volumes on `storage_class` for write (WAL) and backend |
+| Config | Rendered into a Secret (with S3 it holds the credentials; GCS uses Workload Identity, no keys) |
 | Auth | nginx gateway with basic auth; one random password per tenant |
 | Tenant binding | `X-Scope-OrgID` **must equal the authenticated user**, or the gateway answers 403; every proxied request also gets the header rewritten to the user |
 | Per-tenant hostnames | Optional: `<prefix>-<tenant>-<random suffix>.<domain>` per tenant; a tenant's credentials only work on its own hostname |
@@ -95,13 +95,55 @@ URLs are in the `tenants` output.
 
 See [`examples/complete`](examples/complete).
 
+### GCS with Workload Identity and an Ingress
+
+On GKE the bucket can be GCS without any key: grant it to the Kubernetes
+ServiceAccount in the `service_account_name` output (namespace `namespace`)
+through Workload Identity, and publish the gateway through an ingress
+controller instead of the Gateway API:
+
+```hcl
+resource "google_storage_bucket" "loki" {
+  name                        = "acme-loki"
+  location                    = "us-central1"
+  uniform_bucket_level_access = true
+}
+
+module "loki" {
+  source = "git::https://github.com/HobOps/terraform-kubernetes-loki.git?ref=<version>"
+
+  tenants = { acme = {}, globex = { retention = "180d" } }
+  gcs     = { bucket = google_storage_bucket.loki.name }
+
+  ingress = {
+    hostname       = "loki.example.com"
+    cluster_issuer = "letsencrypt"
+    # Only these clients reach the gateway (ingress-nginx whitelist-source-range).
+    source_ranges  = ["203.0.113.10/32"]
+  }
+}
+
+resource "google_storage_bucket_iam_member" "loki" {
+  bucket = google_storage_bucket.loki.name
+  role   = "roles/storage.objectAdmin"
+  member = "principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/subject/ns/${module.loki.namespace}/sa/${module.loki.service_account_name}"
+}
+```
+
+The Loki pods fail to write until the IAM binding exists; it can be applied
+before the module because the ServiceAccount name is fixed (`release_name`).
+`service_account_annotations` covers the older mapping to a Google service
+account (`iam.gke.io/gcp-service-account`).
+
 ## Inputs
 
 | Name | Description | Default |
 |---|---|---|
 | `tenants` | Map of tenant ID → optional `retention`, `ingestion_rate_mb`, `ingestion_burst_size_mb`, `max_global_streams_per_user` | `{}` |
 | `default_limits` | Limits for every tenant unless overridden | 30d, 10 MB/s, burst 20 MB, 10000 streams |
-| `s3` | `endpoint`, `bucket`, `region`, `access_key_id`, `secret_access_key`, `insecure`, `force_path_style` | required |
+| `s3` | `endpoint`, `bucket`, `region`, `access_key_id`, `secret_access_key`, `insecure`, `force_path_style` (set `s3` or `gcs`) | `null` |
+| `gcs` | `bucket`, `chunk_buffer_size` (0), `request_timeout` (`0s`); credentials from Application Default Credentials (Workload Identity on GKE) | `null` |
+| `service_account_annotations` | Annotations for Loki's ServiceAccount | `{}` |
 | `namespace` | Namespace (created) | `loki` |
 | `release_name` | Helm release name | `loki` |
 | `chart_version` | `grafana/loki` chart version | `7.5.0` |
@@ -110,6 +152,7 @@ See [`examples/complete`](examples/complete).
 | `storage_class` | StorageClass for write and backend volumes | cluster default |
 | `write_storage_size` / `backend_storage_size` | Volume per write / backend pod | `10Gi` / `10Gi` |
 | `httproute` | `hostname`, `gateway_name`, `gateway_namespace`, `section_name`, optional `tenant_hostnames` (`domain`, `prefix` = `loki`, `suffix_length` = 8) | `null` |
+| `ingress` | Ingress instead of `httproute`: `hostname`, `class_name` (`nginx`), `cluster_issuer`, `tls_secret_name`, `source_ranges` (ingress-nginx allowlist), `max_body_size` (`16m`), `annotations` | `null` |
 | `values` | Extra chart values, merged after the module's | `{}` |
 
 ## Outputs
@@ -118,8 +161,9 @@ See [`examples/complete`](examples/complete).
 |---|---|
 | `namespace` | Namespace |
 | `internal_url` | In-cluster gateway URL |
-| `external_url` | Shared public URL (with `httproute`); health path only when `tenant_hostnames` is set |
+| `external_url` | Shared public URL (with `httproute` or `ingress`); health path only when `tenant_hostnames` is set |
 | `tenants` | Sensitive: per tenant `username`, `password`, `hostname`, `push_url`, `query_url`, `otlp_url`, `push_url_internal`, `query_url_internal` |
+| `service_account_name` | Loki's Kubernetes ServiceAccount (grant it the GCS bucket) |
 
 ## Notes
 
