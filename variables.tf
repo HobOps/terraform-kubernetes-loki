@@ -21,7 +21,7 @@ variable "s3" {
     S3-compatible object storage for chunks, the TSDB index and the ruler
     (one bucket; Loki keys objects by tenant). `endpoint` is host:port without
     scheme; `insecure = true` means plain HTTP. Path-style addressing suits
-    Garage and MinIO.
+    Garage and MinIO. Set exactly one of `s3` and `gcs`.
   EOT
   type = object({
     endpoint          = string
@@ -33,6 +33,29 @@ variable "s3" {
     force_path_style  = optional(bool, true)
   })
   sensitive = true
+  default   = null
+}
+
+variable "gcs" {
+  description = <<-EOT
+    Google Cloud Storage bucket for chunks, the TSDB index and the ruler, used
+    with Application Default Credentials: on GKE, grant the bucket (roles/storage.objectAdmin)
+    to the Kubernetes ServiceAccount in the `service_account_name` output
+    through Workload Identity, so no key is stored anywhere. Set exactly one of
+    `s3` and `gcs`.
+  EOT
+  type = object({
+    bucket            = string
+    chunk_buffer_size = optional(number, 0)
+    request_timeout   = optional(string, "0s")
+  })
+  default = null
+}
+
+variable "service_account_annotations" {
+  description = "Annotations for Loki's ServiceAccount (for example iam.gke.io/gcp-service-account when Workload Identity maps to a Google service account instead of granting the Kubernetes ServiceAccount directly)."
+  type        = map(string)
+  default     = {}
 }
 
 variable "tenants" {
@@ -139,4 +162,29 @@ variable "values" {
   description = "Extra values for the loki chart, applied after the module's (Helm deep-merges maps; lists replace)."
   type        = any
   default     = {}
+}
+
+variable "ingress" {
+  description = <<-EOT
+    Optional Ingress to the Loki gateway, for clusters that publish services
+    through an ingress controller instead of the Gateway API. null = no
+    Ingress. Use it or `httproute`, not both.
+
+    `hostname` is the public hostname (no per-tenant hostnames here; the
+    gateway still binds X-Scope-OrgID to the basic-auth user). With
+    `cluster_issuer` set, cert-manager issues the certificate into
+    `tls_secret_name`. `source_ranges` limits who can reach it (for
+    ingress-nginx, the `whitelist-source-range` annotation); empty = anyone.
+    `annotations` are merged last, so they can override the module's.
+  EOT
+  type = object({
+    hostname        = string
+    class_name      = optional(string, "nginx")
+    cluster_issuer  = optional(string)
+    tls_secret_name = optional(string)
+    source_ranges   = optional(list(string), [])
+    max_body_size   = optional(string, "16m")
+    annotations     = optional(map(string), {})
+  })
+  default = null
 }
