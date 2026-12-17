@@ -43,6 +43,9 @@ locals {
       ingestion_rate_mb           = coalesce(cfg.ingestion_rate_mb, var.default_limits.ingestion_rate_mb)
       ingestion_burst_size_mb     = coalesce(cfg.ingestion_burst_size_mb, var.default_limits.ingestion_burst_size_mb)
       max_global_streams_per_user = coalesce(cfg.max_global_streams_per_user, var.default_limits.max_global_streams_per_user)
+      retention_stream = [
+        for s in cfg.retention_streams : { selector = s.selector, period = s.period, priority = s.priority }
+      ]
     }
   }
 
